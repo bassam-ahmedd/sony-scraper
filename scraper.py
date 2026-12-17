@@ -663,6 +663,30 @@ def _amt_items(html):
                     'discontinued':'discontinued' in low})
     return out
 
+def _amt_product_page(html,url):
+    """Name, price (incl. VAT, as on the listing tiles) and stock from an AMT product page."""
+    soup=BeautifulSoup(html,'lxml')
+    def meta(*keys):
+        for k in keys:
+            m=soup.find('meta',attrs={'property':k}) or soup.find('meta',attrs={'name':k}) or soup.find('meta',attrs={'itemprop':k})
+            if m and m.get('content'): return m['content'].strip()
+        return None
+    h1=soup.select_one('h1.page-title, h1 .base, h1')
+    name=(h1.get_text(strip=True) if h1 else None) or meta('og:title')
+    price=pparse(meta('product:price:amount','price') or '')
+    if not price:
+        pe=soup.select_one('.product-info-main [data-price-type="finalPrice"] .price, .product-info-main .price')
+        price=pparse(pe.get_text(strip=True)) if pe else None
+    av=(meta('product:availability','availability') or '').lower()
+    st=soup.select_one('.product-info-main .stock')
+    stc=' '.join(st.get('class',[])) if st else ''
+    if 'out' in av or 'unavailable' in stc or not price: avail='Out of Stock'
+    elif 'in stock' in av or 'instock' in av or 'available' in stc: avail='In Stock'
+    else: avail='In Stock' if price else 'Out of Stock'
+    if not name: return None
+    return {'name':name,'price':price,'availability':avail,'url':url,
+            'discontinued':'discontinued' in html.lower()[:200000] and 'discontinued' in name.lower()}
+
 def find_amit_extras(pt,our):
     """Look up Amit-list items that the category scrape didn't return.
     Returns (added_products, report_rows)."""
@@ -715,19 +739,25 @@ def find_amit_extras(pt,our):
 # cards are also recognised by "CFexpress Type A" + capacity, since many
 # shops don't print the CEA-G code.
 AMIT_ACCESSORIES = [
-    {'sku':'BC-QZ1',   'codes':['bcqz1']},
+    # amt_urls: the AMT product page, used when the site search doesn't return a tile we can
+    # tie to the SKU (the name has no model code, or the KSA name is in Arabic).
+    {'sku':'BC-QZ1',   'codes':['bcqz1'],
+     'amt_urls':['https://ksa.amt.tv/sony-battery-charger-for-np-fz100.html']},
     {'sku':'NP-FZ100', 'codes':['npfz100']},
     {'sku':'MRW-G3',   'codes':['mrwg3']},
     {'sku':'ECM-S1',   'codes':['ecms1']},
     {'sku':'ECM-W2BT', 'codes':['ecmw2bt']},
-    {'sku':'DC-C2',    'codes':['dcc2']},
+    {'sku':'DC-C2',    'codes':['dcc2'],
+     'amt_urls':['https://ksa.amt.tv/sony-dc-c2-dc-coupler.html']},
     {'sku':'HVL-F46RM','codes':['hvlf46rm']},
     {'sku':'VG-C5',    'codes':['vgc5']},
     {'sku':'CEA-G80T', 'codes':['ceag80t'], 'cfx_gb':80},
     {'sku':'CEA-G160T','codes':['ceag160t'],'cfx_gb':160},
-    {'sku':'CEA-G240T','codes':['ceag240t'],'cfx_gb':240},
+    {'sku':'CEA-G240T','codes':['ceag240t'],'cfx_gb':240,
+     'amt_urls':['https://ksa.amt.tv/sony-240gb-cfexpress-4-0-type-a-tough-memory-card.html']},
     {'sku':'CEA-G320T','codes':['ceag320t'],'cfx_gb':320},
-    {'sku':'CEA-G480T','codes':['ceag480t'],'cfx_gb':480},
+    {'sku':'CEA-G480T','codes':['ceag480t'],'cfx_gb':480,
+     'amt_urls':['https://ksa.amt.tv/sony-480gb-cfexpress-4-0-type-a-tough-memory-card.html']},
     {'sku':'CEA-G960T','codes':['ceag960t'],'cfx_gb':960},
 ]
 _ACC_OTHER_BRAND = re.compile(r'\b(smallrig|neewer|patona|jupio|kingma|newell|baxxtar|ulanzi|godox|pgytech|ruggard|wasabi|vemico|dummy|replacement)\b')
@@ -751,7 +781,7 @@ def acc_key(name, url=''):
             for a in AMIT_ACCESSORIES:
                 if a.get('cfx_gb')==gb: return a['sku']
     # Fall back to the product URL (AMT slugs often carry the model code)
-    if 'sony' in n and url:
+    if ('sony' in n or 'سوني' in (name or '')) and url:
         uc=re.sub(r'[^a-z0-9]','',url.lower().split('?')[0].rsplit('/',1)[-1])
         for a in AMIT_ACCESSORIES:
             if any(c in uc for c in a['codes']): return a['sku']
@@ -775,6 +805,11 @@ def parse_our_accessories():
         html=zenrows_js(url,wait=8000) or zenrows_js(url,wait=15000)
         if not html: continue
         hits=[p for p in _amt_items(html) if acc_key(p['name'],p['url'])==a['sku'] and not p['discontinued']]
+        if not hits:
+            for pu in a.get('amt_urls',[]):
+                pg=zenrows_js(pu,wait=8000)
+                hp=_amt_product_page(pg,pu) if pg else None
+                if hp: hits=[hp]; log.info(f'[Our Site] accessory {a["sku"]}: product page {pu}'); break
         if not hits:
             log.warning(f'[Our Site] accessory {a["sku"]}: not found'); continue
         h=hits[0]
