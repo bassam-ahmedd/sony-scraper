@@ -10,6 +10,10 @@ log = logging.getLogger(__name__)
 ZENROWS_KEY = os.environ.get('ZENROWS_API_KEY', '')
 GSHEET_ID   = os.environ.get('GSHEET_ID', '')
 SA_JSON     = os.environ.get('GOOGLE_SERVICE_ACCOUNT', '')
+# DRY_RUN=true  -> scrape as usual but NEVER touch the Google Sheet; write results to ./dry_run/ instead.
+# DRY_RUN_SCOPE=amit_only -> in a dry run, only look up the Amit price-match items (skips competitors).
+DRY_RUN       = os.environ.get('DRY_RUN', '').strip().lower() in ('1','true','yes')
+DRY_RUN_SCOPE = os.environ.get('DRY_RUN_SCOPE', '').strip().lower()
 
 OUR_SITE    = 'Our Site (ksa.amt.tv)'
 COMPETITORS = ['Qomra','Me Stores','Abdulwahed','Amazon SA','Noon','CameraMix','PClub','CamTime','AlamCam','CameraBox']
@@ -568,6 +572,114 @@ def parse_our_site(pt):
             if nf==0 and page>1: break  # Break if we got items but none valid on subsequent pages
             page+=1
     log.info(f'[Our Site] {pt}: {len(products)}'); return products
+
+
+# ── Amit price-match items missing from the category pages ───────────────────
+# Products on Amit's Sony price-match list (Dec 2026) that the category pages
+# above don't return. Each one is looked up on the AMT site search and added
+# to Our Site's products, so it gets a row in the Cameras / Lenses tab like
+# any other product. Everything else in the tabs stays as it is.
+#   sku:   the item number on Amit's list (used as the row's SKU)
+#   pt:    which tab it belongs to
+#   q:     search terms tried on ksa.amt.tv, in order
+#   must:  every group must match the product name+url (any word in a group)
+AMT_SEARCH_URL = 'https://ksa.amt.tv/catalogsearch/result/?q={q}'
+AMIT_EXTRAS = [
+    {'sku':'SELP28135G','pt':'lenses',
+     'q':['SELP28135G','FE PZ 28-135mm'],
+     'must':[['28-135','28135'],['pz','selp']]},
+    {'sku':'SELC1635G','pt':'lenses',
+     'q':['SELC1635G','FE C 16-35mm T3.1'],
+     'must':[['16-35','1635'],['t3.1','t3-1','selc','fe c ','fe-c-']]},
+    {'sku':'ILCE-7M3SI2470','pt':'cameras',
+     'q':['ILCE-7M3SI2470','a7 III Sigma 24-70','ILCE-7M3 Sigma'],
+     'must':[['sigma'],['24-70','2470'],['a7 iii','a7iii','a7 3','7m3','alpha 7 iii']]},
+    {'sku':'ILCE-7M4/B-Sigma 2470','pt':'cameras',
+     'q':['ILCE-7M4 Sigma','a7 IV Sigma 24-70'],
+     'must':[['sigma'],['24-70','2470'],['a7 iv','a7iv','a7 4','7m4','alpha 7 iv']]},
+]
+
+def _amit_text(name,url):
+    return (norm(name)+' '+(url or '').lower().replace('_','-'))
+
+def _amit_hit(target,name,url):
+    t=_amit_text(name,url)
+    return all(any(w in t for w in grp) for grp in target['must'])
+
+def _amt_items(html):
+    """Parse product tiles from an AMT (Magento) listing or search page."""
+    out=[]
+    soup=BeautifulSoup(html,'lxml')
+    items=soup.select('li.product-item,.product-item-info') or soup.select('[class*="product-item"]')
+    seen=set()
+    for item in items:
+        ne=item.select_one('.product-item-name a,.product-item-link')
+        if not ne: continue
+        name=ne.get_text(strip=True); link=ne.get('href') or ''
+        if not name or link in seen: continue
+        seen.add(link)
+        low=str(item).lower()
+        price=None
+        for sel in ['[data-price-type="finalPrice"] .price','.special-price .price','.price-box .price','.price']:
+            pe=item.select_one(sel)
+            if pe:
+                price=pparse(pe.get_text(strip=True))
+                if price: break
+        if ('out-of-stock' in low or 'out of stock' in low or 'notify' in low or 'sold-out' in low or
+            'product-item-info-unavailable' in low or 'enquire now' in low or 'enquire-now' in low or
+            'استفسر' in str(item) or not price):
+            avail='Out of Stock'
+        else:
+            avail='In Stock'
+        out.append({'name':name,'price':price,'availability':avail,'url':link,
+                    'discontinued':'discontinued' in low})
+    return out
+
+def find_amit_extras(pt,our):
+    """Look up Amit-list items that the category scrape didn't return.
+    Returns (added_products, report_rows)."""
+    added=[]; report=[]
+    have_skus={(o.get('sku') or '').upper() for o in our}
+    for t in [x for x in AMIT_EXTRAS if x['pt']==pt]:
+        already=[o for o in our if (o.get('sku') or '').upper()==t['sku'].upper()
+                 or _amit_hit(t,o['name'],o['url'])]
+        if already:
+            report.append({'sku':t['sku'],'tab':pt,'status':'already in category scrape',
+                           'name':already[0]['name'],'url':already[0]['url'],'searched':''})
+            continue
+        found=None; tried=[]
+        for q in t['q']:
+            url=AMT_SEARCH_URL.format(q=requests.utils.quote(q))
+            tried.append(url)
+            log.info(f'[Amit extras] {t["sku"]}: searching {url}')
+            html=zenrows_js(url,wait=8000) or zenrows_js(url,wait=15000)
+            if not html: continue
+            hits=[p for p in _amt_items(html) if _amit_hit(t,p['name'],p['url'])]
+            log.info(f'[Amit extras] {t["sku"]}: {len(hits)} matching tile(s) for "{q}"')
+            live=[p for p in hits if not p['discontinued']]
+            if live or hits:
+                found=(live or hits)[0]; break
+        if not found:
+            report.append({'sku':t['sku'],'tab':pt,'status':'not found on AMT site',
+                           'name':'','url':'','searched':' | '.join(tried)})
+            continue
+        if found['discontinued']:
+            report.append({'sku':t['sku'],'tab':pt,'status':'found but marked discontinued (not added)',
+                           'name':found['name'],'url':found['url'],'searched':' | '.join(tried)})
+            continue
+        sku=extract_our_sku(found['url']) or t['sku']
+        if sku.upper() in have_skus:
+            report.append({'sku':t['sku'],'tab':pt,'status':f'found, same SKU {sku} already in tab',
+                           'name':found['name'],'url':found['url'],'searched':' | '.join(tried)})
+            continue
+        prod={'name':found['name'],'price':found['price'],'availability':found['availability'],
+              'url':found['url'],'sku':sku}
+        added.append(prod); have_skus.add(sku.upper())
+        report.append({'sku':t['sku'],'tab':pt,'status':'found and added',
+                       'name':found['name'],'url':found['url'],'price':found['price'],
+                       'availability':found['availability'],'searched':' | '.join(tried)})
+        log.info(f'[Amit extras] ADDED {t["sku"]}: {found["name"][:60]} | {found["price"]} | {found["availability"]}')
+    return added,report
 
 def parse_qomra(pt):
     url_config=URLS[pt]['qomra']; val=is_lens if pt=='lenses' else is_camera
@@ -1565,6 +1677,7 @@ SC={'Cheaper than competitor':{'red':0.20,'green':0.73,'blue':0.40},
     'Not listed':{'red':0.85,'green':0.85,'blue':0.85}}
 
 def get_client():
+    if DRY_RUN: raise RuntimeError('get_client called during DRY_RUN')
     info=json.loads(SA_JSON)
     scopes=['https://www.googleapis.com/auth/spreadsheets','https://www.googleapis.com/auth/drive']
     return gspread.authorize(Credentials.from_service_account_info(info,scopes=scopes))
@@ -1616,6 +1729,7 @@ def color_cells(ws,rows,sh):
     for i in range(0,len(reqs),1000): sh.batch_update({'requests':reqs[i:i+1000]})
 
 def write_sheet(client,pt,rows):
+    if DRY_RUN: raise RuntimeError('write_sheet called during DRY_RUN')
     tn='Lenses' if pt=='lenses' else 'Cameras'
     sn='Lenses Summary' if pt=='lenses' else 'Cameras Summary'
     ts=datetime.now().strftime('%Y-%m-%d %H:%M')
@@ -1652,6 +1766,12 @@ def safe(key,label,pt):
     try: return PARSERS[key](pt)
     except Exception as e: log.error(f'[{label}] FAILED: {e}'); return []
 
+def dry_run_dump(name,data):
+    os.makedirs('dry_run',exist_ok=True)
+    with open(os.path.join('dry_run',name),'w',encoding='utf-8') as f:
+        json.dump(data,f,ensure_ascii=False,indent=1,default=str)
+    log.info(f'[DRY_RUN] wrote dry_run/{name}')
+
 def main():
     import time as _time
     START_TIME = _time.time()
@@ -1661,10 +1781,20 @@ def main():
     def time_ok(): return elapsed() < MAX_SECONDS
 
     log.info('=== Sony Price Comparison Scraper Started ===')
-    client=get_client()
+    if DRY_RUN: log.warning(f'=== DRY RUN: the Google Sheet will NOT be touched (scope={DRY_RUN_SCOPE or "full"}) ===')
+    client=None if DRY_RUN else get_client()
+    amit_report=[]
     for pt in ['lenses','cameras']:
         log.info(f'\n─── Scraping {pt.upper()} ───')
+        if DRY_RUN and DRY_RUN_SCOPE=='amit_only':
+            added,rep=find_amit_extras(pt,[])
+            amit_report+=rep
+            continue
         our=safe('our_site','Our Site',pt)
+        try:
+            added,rep=find_amit_extras(pt,our)
+            our+=added; amit_report+=rep
+        except Exception as e: log.error(f'[Amit extras] FAILED: {e}')
         cd={}
         for label,key in COMP_KEYS.items():
             if not time_ok():
@@ -1673,8 +1803,13 @@ def main():
                 continue
             cd[label]=safe(key,label,pt)
         rows=build_rows(our,cd,pt)
-        write_sheet(client,pt,rows)
+        if DRY_RUN: dry_run_dump(f'{pt}_rows.json',rows)
+        else: write_sheet(client,pt,rows)
         log.info(f'[{pt}] Done — {len(rows)} rows | elapsed {elapsed():.0f}s')
+    log.info('=== Amit price-match lookup ===')
+    for r in amit_report:
+        log.info(f"[Amit extras] {r['sku']} ({r['tab']}): {r['status']} | {r.get('name','')} | {r.get('url','')}")
+    if DRY_RUN: dry_run_dump('amit_extras_report.json',amit_report)
     log.info('=== Scraper Finished ===')
 
 if __name__=='__main__':

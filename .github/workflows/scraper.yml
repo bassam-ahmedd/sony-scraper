@@ -4,6 +4,16 @@ on:
   schedule:
     - cron: '0 6 * * *'  # Runs daily at 10:00 AM Dubai time (UTC+4)
   workflow_dispatch:      # Allow manual trigger from GitHub Actions UI
+    inputs:
+      dry_run:
+        description: 'Dry run: do NOT write the Google Sheet, save results as an artifact'
+        type: boolean
+        default: false
+      dry_run_scope:
+        description: 'Dry run scope: full, or amit_only (only look up the Amit price-match items)'
+        type: choice
+        options: [full, amit_only]
+        default: full
 
 jobs:
   scrape:
@@ -30,4 +40,14 @@ jobs:
           ZENROWS_API_KEY:        ${{ secrets.ZENROWS_API_KEY }}
           GOOGLE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_SERVICE_ACCOUNT }}
           GSHEET_ID:              ${{ secrets.GSHEET_ID }}
+          DRY_RUN:                ${{ inputs.dry_run && 'true' || '' }}
+          DRY_RUN_SCOPE:          ${{ inputs.dry_run_scope }}
         run: python scraper.py
+
+      - name: Upload dry-run results
+        if: ${{ always() && inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-results
+          path: dry_run/
+          if-no-files-found: warn
