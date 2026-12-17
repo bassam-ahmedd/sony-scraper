@@ -14,6 +14,7 @@ SA_JSON     = os.environ.get('GOOGLE_SERVICE_ACCOUNT', '')
 # DRY_RUN_SCOPE=amit_only -> in a dry run, only look up the Amit price-match items (skips competitors).
 DRY_RUN       = os.environ.get('DRY_RUN', '').strip().lower() in ('1','true','yes')
 DRY_RUN_SCOPE = os.environ.get('DRY_RUN_SCOPE', '').strip().lower()
+# DRY_RUN_SCOPE=accessories -> in a dry run, only build the Accessories tab (all sites).
 
 OUR_SITE    = 'Our Site (ksa.amt.tv)'
 COMPETITORS = ['Qomra','Me Stores','Abdulwahed','Amazon SA','Noon','CameraMix','PClub','CamTime','AlamCam','CameraBox']
@@ -53,6 +54,24 @@ URLS = {
 }
 
 # ── Validators ────────────────────────────────────────────────────────────────
+
+# Accessories: a fixed list (AMIT_ACCESSORIES below), looked up with each site's
+# search. Every site gets one search page per query in ACC_QUERIES.
+ACC_QUERIES = ['sony cfexpress type a','sony np-fz100','sony bc-qz1','sony mrw-g3',
+               'sony ecm-s1','sony ecm-w2bt','sony hvl-f46rm','sony vg-c5','sony dc-c2']
+def _q(x): return requests.utils.quote(x)
+URLS['accessories'] = {
+    'qomra':      [f'https://qomra.pro/en/search?q={_q(x)}&filters[brand_id]=174800383&per_page=50' for x in ACC_QUERIES],
+    'mestores':   [f'https://mestores.com/en_sa/?q={_q(x)}&page={{page}}' for x in ACC_QUERIES],
+    'amazon':     [f'https://www.amazon.sa/s?k={_q(x)}&i=electronics&language=en_AE&rh=p_89%3ASony' for x in ACC_QUERIES],
+    'noon':       ACC_QUERIES,   # parse_noon searches Noon's catalog API with this text
+    'cameramix':  [f'https://www.cameramix.com/index.php?route=product/search&search={_q(x)}' for x in ACC_QUERIES],
+    'pclub':      [f'https://pclub.com.sa/index.php?route=product/search&search={_q(x)}&limit=100' for x in ACC_QUERIES],
+    'camtime':    [f'https://camtime.sa/index.php?route=product/search&search={_q(x)}' for x in ACC_QUERIES],
+    'alamcam':    [f'https://alamcam.sa/index.php?route=product/search&search={_q(x)}&limit=100' for x in ACC_QUERIES],
+    'camerabox':  [f'https://camerabox.com.sa/en/search?q={_q(x)}' for x in ACC_QUERIES],
+}
+
 NON_LENS = [
     'lens cap','lens cover','front cap','rear cap','body cap',
     'lens hood','sun shade','uv filter','cpl filter','nd filter','variable nd',
@@ -377,7 +396,14 @@ def detect_avail(item):
     return 'In Stock'  # default
 
 # ── HTTP helpers ──────────────────────────────────────────────────────────────
+_FETCH_BUDGET=[None]   # when set to a number, fetches beyond it return None (accessory searches)
+def _budget_ok():
+    if _FETCH_BUDGET[0] is None: return True
+    if _FETCH_BUDGET[0]<=0: return False
+    _FETCH_BUDGET[0]-=1; return True
+
 def zenrows_js(url, wait=10000, scroll=False, retries=2, timeout=90):
+    if not _budget_ok(): return None
     p={'apikey':ZENROWS_KEY,'url':url,'antibot':'true','premium_proxy':'true',
        'js_render':'true','proxy_country':'sa','wait':str(wait)}
     if scroll:
@@ -400,6 +426,7 @@ def zenrows_js(url, wait=10000, scroll=False, retries=2, timeout=90):
     return None
 
 def zenrows_std(url, retries=2):
+    if not _budget_ok(): return None
     p={'apikey':ZENROWS_KEY,'url':url,'antibot':'true','premium_proxy':'true','proxy_country':'sa'}
     for a in range(retries+1):
         try:
@@ -411,6 +438,7 @@ def zenrows_std(url, retries=2):
     return None
 
 def plain(url, ssl=True, retries=2):
+    if not _budget_ok(): return None
     h={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
        'Accept-Language':'en-US,en;q=0.9'}
     for a in range(retries+1):
@@ -495,7 +523,7 @@ def salla_parse(html, base_url, label, validator):
 
 # ── Site parsers ──────────────────────────────────────────────────────────────
 def parse_our_site(pt):
-    base=URLS[pt]['our_site']; val=is_lens if pt=='lenses' else is_camera
+    base=URLS[pt]['our_site']; val=validator_for(pt)
     urls_to_scrape=base if isinstance(base,list) else [base]
     products=[]; seen=set()
     for base_url in urls_to_scrape:
@@ -681,8 +709,84 @@ def find_amit_extras(pt,our):
         log.info(f'[Amit extras] ADDED {t["sku"]}: {found["name"][:60]} | {found["price"]} | {found["availability"]}')
     return added,report
 
+
+# ── Accessories (Amit price-match list) ───────────────────────────────────────
+# Each accessory is recognised by its model code (e.g. NP-FZ100). CFexpress
+# cards are also recognised by "CFexpress Type A" + capacity, since many
+# shops don't print the CEA-G code.
+AMIT_ACCESSORIES = [
+    {'sku':'BC-QZ1',   'codes':['bcqz1']},
+    {'sku':'NP-FZ100', 'codes':['npfz100']},
+    {'sku':'MRW-G3',   'codes':['mrwg3']},
+    {'sku':'ECM-S1',   'codes':['ecms1']},
+    {'sku':'ECM-W2BT', 'codes':['ecmw2bt']},
+    {'sku':'DC-C2',    'codes':['dcc2']},
+    {'sku':'HVL-F46RM','codes':['hvlf46rm']},
+    {'sku':'VG-C5',    'codes':['vgc5']},
+    {'sku':'CEA-G80T', 'codes':['ceag80t'], 'cfx_gb':80},
+    {'sku':'CEA-G160T','codes':['ceag160t'],'cfx_gb':160},
+    {'sku':'CEA-G240T','codes':['ceag240t'],'cfx_gb':240},
+    {'sku':'CEA-G320T','codes':['ceag320t'],'cfx_gb':320},
+    {'sku':'CEA-G480T','codes':['ceag480t'],'cfx_gb':480},
+    {'sku':'CEA-G960T','codes':['ceag960t'],'cfx_gb':960},
+]
+_ACC_OTHER_BRAND = re.compile(r'\b(smallrig|neewer|patona|jupio|kingma|newell|baxxtar|ulanzi|godox|pgytech|ruggard|wasabi|vemico|dummy|replacement)\b')
+_ACC_COMPAT = re.compile(r'\b(compatible|for|fits|suitable)\b')
+
+def acc_key(name, url=''):
+    """Return the Amit accessory SKU this product is, or None.
+    Only a code that comes before "for/compatible/fits" counts, so
+    "Charger for Sony NP-FZ100" is not the battery itself."""
+    n=norm(name or '')
+    if _ACC_OTHER_BRAND.search(n): return None
+    m=_ACC_COMPAT.search(n)
+    head=n[:m.start()] if m else n
+    hc=re.sub(r'[^a-z0-9]','',head)
+    for a in AMIT_ACCESSORIES:
+        if any(c in hc for c in a['codes']): return a['sku']
+    if 'cfexpress' in hc and ('typea' in hc or 'cea' in hc) and 'sony' in n:
+        mm=re.search(r'(?<!\d)(\d{2,4})\s?gb\b',head)
+        if mm:
+            gb=int(mm.group(1))
+            for a in AMIT_ACCESSORIES:
+                if a.get('cfx_gb')==gb: return a['sku']
+    # Fall back to the product URL (AMT slugs often carry the model code)
+    if 'sony' in n and url:
+        uc=re.sub(r'[^a-z0-9]','',url.lower().split('?')[0].rsplit('/',1)[-1])
+        for a in AMIT_ACCESSORIES:
+            if any(c in uc for c in a['codes']): return a['sku']
+    return None
+
+def is_accessory(name): return acc_key(name) is not None
+def acc_score(a,b):
+    ka=acc_key(a); return 100 if ka and ka==acc_key(b) else 0
+
+def validator_for(pt):
+    return {'lenses':is_lens,'cameras':is_camera,'accessories':is_accessory}[pt]
+def scorer_for(pt):
+    return {'lenses':lens_score,'cameras':cam_score,'accessories':acc_score}[pt]
+
+def parse_our_accessories():
+    """AMT site: search each Amit accessory by its model code."""
+    products=[]; seen=set()
+    for a in AMIT_ACCESSORIES:
+        url=AMT_SEARCH_URL.format(q=requests.utils.quote(a['sku']))
+        log.info(f'[Our Site] accessory {a["sku"]}: {url}')
+        html=zenrows_js(url,wait=8000) or zenrows_js(url,wait=15000)
+        if not html: continue
+        hits=[p for p in _amt_items(html) if acc_key(p['name'],p['url'])==a['sku'] and not p['discontinued']]
+        if not hits:
+            log.warning(f'[Our Site] accessory {a["sku"]}: not found'); continue
+        h=hits[0]
+        if h['url'] in seen: continue
+        seen.add(h['url'])
+        products.append({'name':h['name'],'price':h['price'],'availability':h['availability'],
+                         'url':h['url'],'sku':a['sku']})
+        log.info(f'[Our Site] accessory {a["sku"]}: {h["name"][:60]} | {h["price"]} | {h["availability"]}')
+    log.info(f'[Our Site] accessories: {len(products)}'); return products
+
 def parse_qomra(pt):
-    url_config=URLS[pt]['qomra']; val=is_lens if pt=='lenses' else is_camera
+    url_config=URLS[pt]['qomra']; val=validator_for(pt)
     base_urls=url_config if isinstance(url_config,list) else [url_config]
     products=[]; seen=set()
     for base in base_urls:
@@ -712,7 +816,7 @@ def parse_qomra(pt):
     log.info(f'[Qomra] {pt}: {len(products)}'); return products
 
 def parse_mestores(pt):
-    base=URLS[pt]['mestores'].format(page=1); val=is_lens if pt=='lenses' else is_camera
+    base=URLS[pt]['mestores'].format(page=1); val=validator_for(pt)
     products=[]; seen=set()
     # Me Stores uses infinite scroll but also supports ?page=N
     # Fetch page=1 (with scroll) and page=2 to catch all products
@@ -821,7 +925,7 @@ def parse_mestores(pt):
     log.info(f'[Me Stores] {pt}: {len(products)}'); return products
 
 def parse_abdulwahed(pt):
-    val=is_lens if pt=='lenses' else is_camera
+    val=validator_for(pt)
     products=[]; seen=set()
     log.info(f'[Abdulwahed] scraping via Algolia API ({pt})')
     import requests as _req, json as _json
@@ -847,6 +951,7 @@ def parse_abdulwahed(pt):
     kw_queries = {
         'lenses': ['sony fe lens','sony lens','sony sel','sony zeiss'],
         'cameras': ['sony alpha','sony ilce','sony zv','sony fx camera','sony rx'],
+        'accessories': ACC_QUERIES,
     }
     all_queries = [('cat', f) for f in cat_filters.get(pt,[])] +                   [('kw', q) for q in kw_queries.get(pt,[])]
     for qtype, q in all_queries:
@@ -891,7 +996,7 @@ def parse_abdulwahed(pt):
     log.info(f'[Abdulwahed] {pt}: {len(products)}'); return products
 
 def parse_amazon(pt):
-    base=URLS[pt]['amazon']; val=is_lens if pt=='lenses' else is_camera
+    base=URLS[pt]['amazon']; val=validator_for(pt)
     products=[]; seen=set(); page=1
     while page<=15:
         url=f"{base}&page={page}" if page>1 else base
@@ -952,13 +1057,14 @@ def parse_amazon(pt):
     log.info(f'[Amazon SA] {pt}: {len(products)}'); return products
 
 def parse_noon(pt):
-    base=URLS[pt]['noon']; val=is_lens if pt=='lenses' else is_camera
+    base=URLS[pt]['noon']; val=validator_for(pt)
     products=[]; seen=set(); page=1
     while page<=10:
         url=f"{base}&p={page}" if page>1 else base
         log.info(f'[Noon] page {page}')
         # Noon: use internal catalog API via plain ZenRows proxy (no JS render needed for API)
-        _cat_url=f"https://www.noon.com/api/v1/u/catalog/?q=sony&limit=50&page={page}"
+        _nq=requests.utils.quote(base) if pt=='accessories' else 'sony'
+        _cat_url=f"https://www.noon.com/api/v1/u/catalog/?q={_nq}&limit=50&page={page}"
         _noon_headers=json.dumps({
             'x-noon-channel':'WEB','x-noon-locale':'en-sa',
             'Accept':'application/json','Referer':'https://www.noon.com/saudi-en/'
@@ -1070,10 +1176,10 @@ def parse_cameramix(pt):
         base='https://www.cameramix.com/Sony'
     else:
         base=URLS[pt]['cameramix']
-    val=is_lens if pt=='lenses' else is_camera
+    val=validator_for(pt)
     products=[]; seen=set(); page=1
     while page<=20:
-        url=f"{base}?page={page}" if page>1 else base
+        url=(f"{base}{'&' if '?' in base else '?'}page={page}") if page>1 else base
         log.info(f'[CameraMix] page {page}')
         html=zenrows_std(url)
         if not html: break
@@ -1112,7 +1218,7 @@ def parse_cameramix(pt):
     log.info(f'[CameraMix] {pt}: {len(products)}'); return products
 
 def parse_pclub(pt):
-    base=URLS[pt]['pclub']; val=is_lens if pt=='lenses' else is_camera
+    base=URLS[pt]['pclub']; val=validator_for(pt)
     products=[]; seen=set()
     log.info(f'[PClub] page 1')
     html=zenrows_js(base,wait=8000)
@@ -1141,7 +1247,7 @@ def parse_pclub(pt):
     log.info(f'[PClub] {pt}: {len(products)}'); return products
 
 def parse_camtime(pt):
-    base=URLS[pt]['camtime']; val=is_lens if pt=='lenses' else is_camera
+    base=URLS[pt]['camtime']; val=validator_for(pt)
     products=[]; seen=set(); page=1
     while page<=10:
         sep='&' if '?' in base else '?'
@@ -1170,7 +1276,7 @@ def parse_camtime(pt):
     log.info(f'[CamTime] {pt}: {len(products)}'); return products
 
 def parse_alamcam(pt):
-    base=URLS[pt]['alamcam']; val=is_lens if pt=='lenses' else is_camera
+    base=URLS[pt]['alamcam']; val=validator_for(pt)
     products=[]; seen=set(); page=1
     while page<=10:
         sep='&' if '?' in base else '?'
@@ -1227,7 +1333,7 @@ def parse_alamcam(pt):
     log.info(f'[AlamCam] {pt}: {len(products)}'); return products
 
 def parse_camerabox(pt):
-    url_config=URLS[pt]['camerabox']; val=is_lens if pt=='lenses' else is_camera
+    url_config=URLS[pt]['camerabox']; val=validator_for(pt)
     base_urls=url_config if isinstance(url_config,list) else [url_config]
     products=[]; seen=set()
     for base in base_urls:
@@ -1555,7 +1661,7 @@ def cam_score(a,b):
     return score
 
 def find_match(our,comps,pt):
-    sc=lens_score if pt=='lenses' else cam_score
+    sc=scorer_for(pt)
     bs=0; bm=None
     for cp in comps:
         s=sc(our['name'],cp['name'])
@@ -1565,7 +1671,7 @@ def find_match(our,comps,pt):
 # ── Build rows ────────────────────────────────────────────────────────────────
 def build_rows(our,comp_data,pt):
     rows=[]; ts=datetime.now().strftime('%Y-%m-%d %H:%M')
-    sc=lens_score if pt=='lenses' else cam_score
+    sc=scorer_for(pt)
 
     # Pre-compute greedy assignments: for each source, map our_url → best comp product
     assignments={src:{} for src in COMPETITORS}  # src → {our_url: comp_product}
@@ -1728,10 +1834,12 @@ def color_cells(ws,rows,sh):
                 'fields':'userEnteredFormat.backgroundColor'}})
     for i in range(0,len(reqs),1000): sh.batch_update({'requests':reqs[i:i+1000]})
 
+TAB_NAMES={'lenses':('Lenses','Lenses Summary'),'cameras':('Cameras','Cameras Summary'),
+           'accessories':('Accessories','Accessories Summary')}
+
 def write_sheet(client,pt,rows):
     if DRY_RUN: raise RuntimeError('write_sheet called during DRY_RUN')
-    tn='Lenses' if pt=='lenses' else 'Cameras'
-    sn='Lenses Summary' if pt=='lenses' else 'Cameras Summary'
+    tn,sn=TAB_NAMES[pt]
     ts=datetime.now().strftime('%Y-%m-%d %H:%M')
     sh=client.open_by_key(GSHEET_ID)
     try: ws=sh.worksheet(tn)
@@ -1763,8 +1871,28 @@ PARSERS={
 }
 
 def safe(key,label,pt):
+    if pt=='accessories' and key!='our_site':
+        return safe_accessories(key,label)
     try: return PARSERS[key](pt)
     except Exception as e: log.error(f'[{label}] FAILED: {e}'); return []
+
+ACC_PAGES_PER_SEARCH=3   # fetches allowed per search page (covers retries / page 2)
+def safe_accessories(key,label):
+    """Run a site parser once per accessory search URL, merging the results."""
+    cfg=URLS['accessories'].get(key)
+    urls=cfg if isinstance(cfg,list) else [cfg]
+    out=[]; seen=set()
+    for u in urls:
+        if u is not None: URLS['accessories'][key]=u
+        _FETCH_BUDGET[0]=ACC_PAGES_PER_SEARCH
+        try: res=PARSERS[key]('accessories')
+        except Exception as e: log.error(f'[{label}] accessories FAILED ({u}): {e}'); res=[]
+        finally: _FETCH_BUDGET[0]=None
+        for p in res:
+            if p['url'] not in seen: seen.add(p['url']); out.append(p)
+        if key=='abdulwahed': break   # Algolia: one call covers all ACC_QUERIES
+    URLS['accessories'][key]=cfg
+    log.info(f'[{label}] accessories: {len(out)}'); return out
 
 def dry_run_dump(name,data):
     os.makedirs('dry_run',exist_ok=True)
@@ -1784,17 +1912,33 @@ def main():
     if DRY_RUN: log.warning(f'=== DRY RUN: the Google Sheet will NOT be touched (scope={DRY_RUN_SCOPE or "full"}) ===')
     client=None if DRY_RUN else get_client()
     amit_report=[]
-    for pt in ['lenses','cameras']:
+    types=['lenses','cameras','accessories']
+    if DRY_RUN and DRY_RUN_SCOPE=='accessories': types=['accessories']
+    for pt in types:
         log.info(f'\n─── Scraping {pt.upper()} ───')
         if DRY_RUN and DRY_RUN_SCOPE=='amit_only':
-            added,rep=find_amit_extras(pt,[])
-            amit_report+=rep
+            if pt=='accessories':
+                acc=parse_our_accessories()
+                found={a['sku'] for a in acc}
+                for a in AMIT_ACCESSORIES:
+                    hit=next((x for x in acc if x['sku']==a['sku']),None)
+                    amit_report.append({'sku':a['sku'],'tab':pt,
+                        'status':'found' if hit else 'not found on AMT site',
+                        'name':hit['name'] if hit else '','url':hit['url'] if hit else '',
+                        'price':hit['price'] if hit else None,'availability':hit['availability'] if hit else ''})
+            else:
+                added,rep=find_amit_extras(pt,[])
+                amit_report+=rep
             continue
-        our=safe('our_site','Our Site',pt)
-        try:
-            added,rep=find_amit_extras(pt,our)
-            our+=added; amit_report+=rep
-        except Exception as e: log.error(f'[Amit extras] FAILED: {e}')
+        if pt=='accessories':
+            try: our=parse_our_accessories()
+            except Exception as e: log.error(f'[Our Site] accessories FAILED: {e}'); our=[]
+        else:
+            our=safe('our_site','Our Site',pt)
+            try:
+                added,rep=find_amit_extras(pt,our)
+                our+=added; amit_report+=rep
+            except Exception as e: log.error(f'[Amit extras] FAILED: {e}')
         cd={}
         for label,key in COMP_KEYS.items():
             if not time_ok():

@@ -10,9 +10,9 @@ on:
         type: boolean
         default: false
       dry_run_scope:
-        description: 'Dry run scope: full, or amit_only (only look up the Amit price-match items)'
+        description: 'Dry run scope: full, amit_only (only look up Amit items on AMT), or accessories (only the Accessories tab, all sites)'
         type: choice
-        options: [full, amit_only]
+        options: [full, amit_only, accessories]
         default: full
 
 jobs:
