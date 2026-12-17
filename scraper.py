@@ -695,7 +695,7 @@ def find_amit_extras(pt,our):
             report.append({'sku':t['sku'],'tab':pt,'status':'found but marked discontinued (not added)',
                            'name':found['name'],'url':found['url'],'searched':' | '.join(tried)})
             continue
-        sku=extract_our_sku(found['url']) or t['sku']
+        sku=t['sku']   # always Amit's item number, so bundles don't collide with the plain body
         if sku.upper() in have_skus:
             report.append({'sku':t['sku'],'tab':pt,'status':f'found, same SKU {sku} already in tab',
                            'name':found['name'],'url':found['url'],'searched':' | '.join(tried)})
