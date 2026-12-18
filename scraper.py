@@ -1826,7 +1826,9 @@ def build_rows(our,comp_data,pt):
                 if _REFURB_RE.search(norm(cp['name'])): continue   # renewed/refurbished/used is not the new item we sell
                 # A real listing of the same Sony item never sells for under half our price:
                 # that is a different item, a used/part listing or a misread (instalment) price.
-                if o.get('price') and cp.get('price') and cp['price']<MIN_PRICE_RATIO*o['price']:
+                # Accessories match on the exact model code (ECM-W2BT, NP-FZ100...), so a cheap offer there is
+                # a real offer and is kept; the floor guards the name-matched cameras and lenses only.
+                if pt!='accessories' and o.get('price') and cp.get('price') and cp['price']<MIN_PRICE_RATIO*o['price']:
                     log.info(f'[match] {src}: rejected {cp["name"][:50]} ({cp["price"]}) for {o["name"][:40]} ({o["price"]}): price too low')
                     continue
                 pairs.append((s,o['url'],cp['url'],o,cp))
