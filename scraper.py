@@ -1935,6 +1935,12 @@ def dry_run_dump(name,data):
     with open(os.path.join('dry_run',name),'w',encoding='utf-8') as f:
         json.dump(data,f,ensure_ascii=False,indent=1,default=str)
     log.info(f'[DRY_RUN] wrote dry_run/{name}')
+    # Artifacts can't always be downloaded, so also print the data in the log (gzip+base64).
+    import gzip,base64
+    blob=base64.b64encode(gzip.compress(json.dumps(data,ensure_ascii=False,default=str).encode('utf-8'))).decode()
+    print(f'DRYRUN_B64_BEGIN {name}',flush=True)
+    for i in range(0,len(blob),4000): print(blob[i:i+4000],flush=True)
+    print(f'DRYRUN_B64_END {name}',flush=True)
 
 def main():
     import time as _time
@@ -1949,7 +1955,7 @@ def main():
     client=None if DRY_RUN else get_client()
     amit_report=[]
     types=['lenses','cameras','accessories']
-    if DRY_RUN and DRY_RUN_SCOPE=='accessories': types=['accessories']
+    if DRY_RUN and DRY_RUN_SCOPE in ('lenses','cameras','accessories'): types=[DRY_RUN_SCOPE]
     for pt in types:
         log.info(f'\n─── Scraping {pt.upper()} ───')
         if DRY_RUN and DRY_RUN_SCOPE=='amit_only':
@@ -1983,7 +1989,10 @@ def main():
                 continue
             cd[label]=safe(key,label,pt)
         rows=build_rows(our,cd,pt)
-        if DRY_RUN: dry_run_dump(f'{pt}_rows.json',rows)
+        if DRY_RUN:
+            dry_run_dump(f'{pt}_rows.json',rows)
+            # the exact values the sheet tab would get (header rows + data), URLs left plain
+            dry_run_dump(f'{pt}_sheet_values.json',[GH,CH]+[[c[12:].split('","')[0] if isinstance(c,str) and c.startswith('=HYPERLINK("') else c for c in row2list(r)] for r in rows])
         else: write_sheet(client,pt,rows)
         log.info(f'[{pt}] Done — {len(rows)} rows | elapsed {elapsed():.0f}s')
     log.info('=== Amit price-match lookup ===')
