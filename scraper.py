@@ -1098,7 +1098,12 @@ def parse_amazon(pt):
                     if page==1 and nf<3: log.info(f'[Amazon SA] REJECTED: {name[:80]}')
                     continue
                 if not name.lower().startswith('sony'): name='Sony '+name
-                products.append({'name':name,'price':price,'availability':avail,'url':link}); nf+=1
+                rec={'name':name,'price':price,'availability':avail,'url':link}
+                if DRY_RUN:
+                    # debug only: every price shown on the card and the card text, to check which price we read
+                    rec['_dbg_prices']=[e.get_text(' ',strip=True) for e in item.select('.a-price')][:6]
+                    rec['_dbg_text']=re.sub(r'\s+',' ',item.get_text(' ',strip=True))[:700]
+                products.append(rec); nf+=1
             except Exception as e: log.debug(f'[Amazon SA] {e}')
         nxt=soup.select_one('.s-pagination-next:not(.s-pagination-disabled)')
         if not nxt: break
