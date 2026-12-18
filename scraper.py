@@ -481,6 +481,18 @@ def opencart_parse(html, base_url, label, validator):
         except Exception as e: log.debug(f'[{label}] {e}')
     return results
 
+_INSTALMENT_RE=re.compile(r'tabby|tamara|mispay|madfu|emkan|baseeta|instal+ment|split in|payments? of|/\s*month|per month|قسط|أقساط|اقساط|تقسيط|دفعات|شهري|شهريا')
+def _is_instalment(el):
+    """True when a price element is a buy-now-pay-later widget (e.g. Tabby/Tamara "4 payments of ...").
+    Those show a quarter of the real price, so they must never be read as the product price."""
+    node=el
+    for _ in range(4):
+        if node is None or not hasattr(node,'get'): break
+        cls=' '.join(node.get('class') or [])+' '+(node.get('id') or '')+' '+(node.name or '')
+        if _INSTALMENT_RE.search(cls.lower()): return True
+        node=node.parent
+    return bool(_INSTALMENT_RE.search(el.get_text(' ',strip=True).lower()))
+
 def salla_parse(html, base_url, label, validator):
     soup=BeautifulSoup(html,'lxml')
     items=soup.select('custom-salla-product-card,s-product-card-entry,[class~="s-product-card-entry"],[data-product-id]')
@@ -509,10 +521,11 @@ def salla_parse(html, base_url, label, validator):
             name=fix_arabic(name,link,validator)
             if logged<3: log.info(f'[{label}] candidate: {name[:80]}'); logged+=1
             if not validator(name): continue
-            pe=item.select_one('.s-product-card-sale-price h4,.s-product-card-sale-price span')
-            price=pparse(tr_east(pe.get_text(strip=True))) if pe else None
+            pe=item.select_one('.s-product-card-sale-price h4,.s-product-card-sale-price span,.s-product-card-price')
+            price=pparse(tr_east(pe.get_text(strip=True))) if pe and not _is_instalment(pe) else None
             if not price:
                 for el in item.select('h4,[class*="price"]'):
+                    if _is_instalment(el): continue
                     p=pparse(tr_east(el.get_text(strip=True)))
                     if p and p>100: price=p; break
             avail=detect_avail(item)
@@ -1399,17 +1412,67 @@ def parse_camerabox(pt):
 
 # ── Matching ──────────────────────────────────────────────────────────────────
 def focal(n):
-    m=re.search(r'(\d+)(?:-(\d+))?\s*mm',n,re.I)
-    return (int(m.group(1)),int(m.group(2)) if m.group(2) else int(m.group(1))) if m else None
+    # "100-400mm", and the slug form "100 400mm" (first number smaller than the second)
+    m=re.search(r'(\d+)\s*-\s*(\d+)\s*mm',n,re.I)
+    if m: return (int(m.group(1)),int(m.group(2)))
+    m=re.search(r'(?<![\d.])(\d{1,3})\s+(\d{2,4})\s*mm',n,re.I)
+    if m and int(m.group(1))<int(m.group(2)): return (int(m.group(1)),int(m.group(2)))
+    m=re.search(r'(\d+)\s*mm',n,re.I)
+    return (int(m.group(1)),int(m.group(1))) if m else None
 
+_SKU_RE=re.compile(r'\bsel[a-z]?\d[a-z0-9]*\b|\bselp\d[a-z0-9]*\b|\bselc\d[a-z0-9]*\b')
 def aperture(n):
-    m=re.search(r'f/?(\d+\.?\d*)',n,re.I)
-    return float(m.group(1)) if m else None
+    """Widest aperture as a float, e.g. 'f/2.8' 2.8, 'F4 5' (slug for F4.5) 4.5, 'f_1_8' 1.8.
+    Sony model codes (SEL85F14GM) are skipped so their digits aren't read as f/14."""
+    n=_SKU_RE.sub(' ',n.lower())
+    m=re.search(r'(?<![a-z])f[\s/_]*(\d{1,2})(?:[.,_](\d))?(?:\s+(\d)(?=\s|$))?',n)
+    if not m:
+        m=re.search(r'(?<![a-z])t\s*(\d)(?:[.,_](\d))?',n)   # cinema T-stop
+        if not m: return None
+        return float(m.group(1)+'.'+(m.group(2) or '0'))
+    whole=m.group(1); dec=m.group(2) or m.group(3)
+    if not dec and len(whole)==2 and whole[0] in '1234' and whole not in ('11','16','22'):
+        whole,dec=whole[0],whole[1]          # 'f28' written without a dot = f/2.8
+    return float(whole+'.'+(dec or '0'))
+
+_OTHER_BRAND_RE=re.compile(r'\b(canon|nikon|nikkor|fujifilm|fuji|fujinon|samyang|rokinon|sigma|tamron|viltrox|tokina|'
+    r'7artisans|ttartisan|laowa|meike|yongnuo|irix|voigtlander|batis|loxia|sirui|panasonic|lumix|olympus|leica|'
+    r'hasselblad|pentax|zhongyi|mitakon|kamlan|brightin|pergear|venus optics|dzofilm|dulens)\b|'
+    r'كانون|نيكون|سيجما|تامرون|فوجي|ساميانج')
+_OTHER_MOUNT_RE=re.compile(r'\b(ef|ef-s|ef-m|rf|rf-s|x[\s-]?mount|z[\s-]?mount|l[\s-]?mount|m43|mft|micro four thirds)\b|'
+    r'for (fuji|fujifilm|canon|nikon)|nikon z|fujifilm x\b')
+_LENS_GEN_RE=re.compile(r'\b(ii|iii|mark\s*(ii|2)|mk\s*(ii|2)|mkii|gm\s*2|gm2|g2|ver\.?\s*2|version\s*2)\b')
+_CINE_RE=re.compile(r'\bfe\s*c\b|\bcinema\b|\bcine\b|(?<![a-z0-9])t\s*\d(?:[.,]\d)?(?![a-z0-9])')
+_ZEISS_RE=re.compile(r'\b(za|zeiss|vario-tessar|sonnar|planar|distagon)\b')
+_GM_RE=re.compile(r'\bgm\d?\b|g master|جي ماستر')
+_G_RE=re.compile(r'\bg\b')
+
+def _brand_conflict(na,nb):
+    """Our list is Sony lenses: a lens of another brand, or one made for another mount, is never the same item."""
+    for x,y in ((na,nb),(nb,na)):
+        if not _OTHER_BRAND_RE.search(x) and not _OTHER_MOUNT_RE.search(x):
+            if _OTHER_BRAND_RE.search(y) or _OTHER_MOUNT_RE.search(y): return True
+    return False
 
 def lens_score(a,b):
     na,nb=norm(a),norm(b); fa,fb=focal(na),focal(nb)
     if not fa or not fb or fa!=fb: return 0
-    sc=80; aa,ab=aperture(na),aperture(nb)
+    if _brand_conflict(na,nb): return 0
+    # Same Sony model code on both sides = same lens; two different codes = different lenses
+    ca={c.split('/')[0] for c in _SKU_RE.findall(na.replace('-',''))}
+    cb={c.split('/')[0] for c in _SKU_RE.findall(nb.replace('-',''))}
+    if ca and cb: return 200 if ca&cb else 0
+    aa,ab=aperture(na),aperture(nb)
+    if aa and ab and abs(aa-ab)>=0.05:
+        # one side may lack the decimal (f/4 vs f/4.5 from a slug); only whole-number clashes are certain
+        if int(aa)!=int(ab) or (aa!=int(aa) and ab!=int(ab)): return 0
+    if bool(_LENS_GEN_RE.search(na))!=bool(_LENS_GEN_RE.search(nb)): return 0   # GM vs GM II, OSS vs OSS II
+    if bool(_CINE_RE.search(na))!=bool(_CINE_RE.search(nb)): return 0         # FE C 16-35 T3.1 vs stills 16-35
+    if bool(_ZEISS_RE.search(na))!=bool(_ZEISS_RE.search(nb)): return 0       # Zeiss ZA vs G/GM of the same focal
+    ga,gb=bool(_GM_RE.search(na)),bool(_GM_RE.search(nb))
+    if (ga and not gb and _G_RE.search(nb)) or (gb and not ga and _G_RE.search(na)): return 0  # G vs GM
+    if ('macro' in na and 'stf' in nb) or ('stf' in na and 'macro' in nb): return 0
+    sc=80
     if aa and ab and abs(aa-ab)<0.1: sc+=30
     for mt in ['fe ','e-mount','e mount','a-mount']:
         if mt in na and mt in nb: sc+=25; break
@@ -1705,6 +1768,8 @@ def find_match(our,comps,pt):
     return bm if bs>=80 else None
 
 # ── Build rows ────────────────────────────────────────────────────────────────
+MIN_PRICE_RATIO=0.5
+
 def build_rows(our,comp_data,pt):
     rows=[]; ts=datetime.now().strftime('%Y-%m-%d %H:%M')
     sc=scorer_for(pt)
@@ -1720,7 +1785,13 @@ def build_rows(our,comp_data,pt):
         for o in our:
             for cp in comps:
                 s=sc(o['name'],cp['name'])
-                if s>=80: pairs.append((s,o['url'],cp['url'],o,cp))
+                if s<80: continue
+                # A real listing of the same Sony item never sells for under half our price:
+                # that is a different item, a used/part listing or a misread (instalment) price.
+                if o.get('price') and cp.get('price') and cp['price']<MIN_PRICE_RATIO*o['price']:
+                    log.info(f'[match] {src}: rejected {cp["name"][:50]} ({cp["price"]}) for {o["name"][:40]} ({o["price"]}): price too low')
+                    continue
+                pairs.append((s,o['url'],cp['url'],o,cp))
         pairs.sort(key=lambda x:-x[0])
         assigned_our=set(); assigned_comp=set()
         for s,our_url,comp_url,o,cp in pairs:
@@ -1990,6 +2061,7 @@ def main():
             cd[label]=safe(key,label,pt)
         rows=build_rows(our,cd,pt)
         if DRY_RUN:
+            dry_run_dump(f'{pt}_inputs.json',{'our':our,'competitors':cd})
             dry_run_dump(f'{pt}_rows.json',rows)
             # the exact values the sheet tab would get (header rows + data), URLs left plain
             dry_run_dump(f'{pt}_sheet_values.json',[GH,CH]+[[c[12:].split('","')[0] if isinstance(c,str) and c.startswith('=HYPERLINK("') else c for c in row2list(r)] for r in rows])
