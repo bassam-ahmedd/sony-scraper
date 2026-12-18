@@ -1828,6 +1828,8 @@ def find_match(our,comps,pt):
 
 # ── Build rows ────────────────────────────────────────────────────────────────
 MIN_PRICE_RATIO=0.5
+# Items where Bassam asked to keep the cheaper competitor offer even under half our price (Dec 18 2026).
+NO_PRICE_FLOOR_SKUS={'SEL40F25G'}
 _REFURB_RE=re.compile(r'\b(refurbished|refurb|renewed|pre-owned|preowned|open[\s-]?box|second[\s-]?hand)\b|\(used\)|\bused\s*-|مستعمل|مجدد')
 
 _URL_JUNK_RE=re.compile(r'^(page|search|_search_\w+|_svs|utm_\w+|srsltid|ref|ref_|qid|sr|keywords)$',re.I)
@@ -1884,7 +1886,7 @@ def build_rows(our,comp_data,pt):
                 # that is a different item, a used/part listing or a misread (instalment) price.
                 # Accessories match on the exact model code (ECM-W2BT, NP-FZ100...), so a cheap offer there is
                 # a real offer and is kept; the floor guards the name-matched cameras and lenses only.
-                if pt!='accessories' and o.get('price') and cp.get('price') and cp['price']<MIN_PRICE_RATIO*o['price']:
+                if pt!='accessories' and (o.get('sku') or '').upper() not in NO_PRICE_FLOOR_SKUS and o.get('price') and cp.get('price') and cp['price']<MIN_PRICE_RATIO*o['price']:
                     log.info(f'[match] {src}: rejected {cp["name"][:50]} ({cp["price"]}) for {o["name"][:40]} ({o["price"]}): price too low')
                     continue
                 pairs.append((s,o['url'],cp['url'],o,cp))
