@@ -153,7 +153,8 @@ def extract_our_sku(url):
         'sony-a7-iv-mirrorless-camera-with-28-70mm-f-3-5-5-6-ii-lens': 'ILCE-7M4M/B',
         'sony-a6700-mirrorless-camera-with-16-50mm-ii-lens': 'ILCE-6700K',
         'sony-fe-400-800mm-f-6-3-8-g-oss-lens-sony-e': 'SEL400800G',
-        'sony-zv-e1-mirrorless-camera-with-sel28-60mm-lens-black': 'ZV-E1L',
+        'sony-zv-e1-mirrorless-camera-with-sel28-60mm-lens-black': 'ILCZV-E1K',
+        'sony-fe-8-14mm-f-3-5-fisheye-g-lens-sony-e': 'SEL814G',
         'sony-cyber-shot-dsc-rx100-vii-digital-camera': 'DSC-RX100M7',
     }
     if slug in _SLUG_SKU_OVERRIDE: return _SLUG_SKU_OVERRIDE[slug]
