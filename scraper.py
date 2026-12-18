@@ -1769,6 +1769,7 @@ def find_match(our,comps,pt):
 
 # ── Build rows ────────────────────────────────────────────────────────────────
 MIN_PRICE_RATIO=0.5
+_REFURB_RE=re.compile(r'\b(refurbished|refurb|renewed|pre-owned|preowned|open[\s-]?box|second[\s-]?hand)\b|\(used\)|\bused\s*-|مستعمل|مجدد')
 
 def build_rows(our,comp_data,pt):
     rows=[]; ts=datetime.now().strftime('%Y-%m-%d %H:%M')
@@ -1786,6 +1787,7 @@ def build_rows(our,comp_data,pt):
             for cp in comps:
                 s=sc(o['name'],cp['name'])
                 if s<80: continue
+                if _REFURB_RE.search(norm(cp['name'])): continue   # renewed/refurbished/used is not the new item we sell
                 # A real listing of the same Sony item never sells for under half our price:
                 # that is a different item, a used/part listing or a misread (instalment) price.
                 if o.get('price') and cp.get('price') and cp['price']<MIN_PRICE_RATIO*o['price']:
