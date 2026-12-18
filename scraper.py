@@ -145,6 +145,18 @@ def extract_our_sku(url):
     if not m: return ''
     slug = m.group(1)
 
+    # Item numbers from Amit's list for AMT pages whose slug has no code or a misleading one
+    _SLUG_SKU_OVERRIDE = {
+        'sony-zv-e10-ii-digital-mirrorless-camera-16-50mm-lens-black': 'ZV-E10M2K/BQ',
+        'sony-zv-e10-mirrorless-camera-16-50-mm-lens-black': 'ILCZV-E10K',
+        'sony-zv-e10-mirrorless-camera-with-16-50mm-lens-black': 'ILCZV-E10K',
+        'sony-a7-iv-mirrorless-camera-with-28-70mm-f-3-5-5-6-ii-lens': 'ILCE-7M4M/B',
+        'sony-a6700-mirrorless-camera-with-16-50mm-ii-lens': 'ILCE-6700K',
+        'sony-fe-400-800mm-f-6-3-8-g-oss-lens-sony-e': 'SEL400800G',
+    }
+    if slug in _SLUG_SKU_OVERRIDE: return _SLUG_SKU_OVERRIDE[slug]
+    if _re.search(r'zv-e10-(ii|m2)\b', slug): return 'ZV-E10M2'
+
     # Strategy 1: regex patterns for SKU codes in URL slug
     patterns = [
         r'(ilc[ez][a-z0-9v]*-[a-z0-9]+)',   # ILCE-7M4, ILCZV-E10K
@@ -647,6 +659,13 @@ def _amit_hit(target,name,url):
     t=_amit_text(name,url)
     return all(any(w in t for w in grp) for grp in target['must'])
 
+def tidy_name(n):
+    """'SonyNP-FZ100Rechargeable Battery' -> 'Sony NP-FZ100 Rechargeable Battery' (AMT glues brand, code and title)."""
+    if not n: return n
+    n=re.sub(r'^Sony(?=[A-Z0-9])','Sony ',n)
+    n=re.sub(r'\b([A-Z0-9-]*\d[A-Z0-9-]*)(?=[A-Z][a-z]{2,})',r'\1 ',n)   # model code (has a digit) glued to the next word
+    return re.sub(r'\s+',' ',n).strip()
+
 def _amt_items(html):
     """Parse product tiles from an AMT (Magento) listing or search page."""
     out=[]
@@ -656,7 +675,7 @@ def _amt_items(html):
     for item in items:
         ne=item.select_one('.product-item-name a,.product-item-link')
         if not ne: continue
-        name=ne.get_text(strip=True); link=ne.get('href') or ''
+        name=tidy_name(ne.get_text(' ',strip=True)); link=ne.get('href') or ''
         if not name or link in seen: continue
         seen.add(link)
         low=str(item).lower()
@@ -685,7 +704,7 @@ def _amt_product_page(html,url):
             if m and m.get('content'): return m['content'].strip()
         return None
     h1=soup.select_one('h1.page-title, h1 .base, h1')
-    name=(h1.get_text(strip=True) if h1 else None) or meta('og:title')
+    name=tidy_name((h1.get_text(' ',strip=True) if h1 else None) or meta('og:title'))
     price=pparse(meta('product:price:amount','price') or '')
     if not price:
         pe=soup.select_one('.product-info-main [data-price-type="finalPrice"] .price, .product-info-main .price')
@@ -810,6 +829,18 @@ def validator_for(pt):
 def scorer_for(pt):
     return {'lenses':lens_score,'cameras':cam_score,'accessories':acc_score}[pt]
 
+def _acc_english_name(name,url,sku):
+    """English name for an accessory AMT shows in Arabic, from its page link, with the model code written properly."""
+    nm=fix_arabic(name,url,is_accessory)
+    if nm==name: return name
+    code_sp=re.escape(sku.replace('-',' ')).replace(r'\ ',r'[\s-]?')
+    nm,n=re.subn(code_sp,sku,nm,flags=re.I)
+    nm=re.sub(r'(?i)\bcfexpress\b','CFexpress',nm); nm=re.sub(r'(?i)\b(\d+)gb\b',r'\1GB',nm)
+    nm=re.sub(r'\b4 0\b','4.0',nm); nm=re.sub(r'\bType a\b','Type A',nm); nm=re.sub(r'\bTough\b','TOUGH',nm)
+    nm=re.sub(r'(?i)\bdc\b','DC',nm); nm=re.sub(r'\s+\d+m\d\s*$','',nm)
+    if not n and sku.upper() not in nm.upper(): nm=f'{nm} ({sku})'
+    return nm
+
 def parse_our_accessories():
     """AMT site: search each Amit accessory by its model code."""
     products=[]; seen=set()
@@ -829,7 +860,10 @@ def parse_our_accessories():
         h=hits[0]
         if h['url'] in seen: continue
         seen.add(h['url'])
-        products.append({'name':h['name'],'price':h['price'],'availability':h['availability'],
+        # AMT shows some accessories with an Arabic name; use the English name from the page link instead
+        nm=tidy_name(h['name'])
+        if any('\u0600'<=c<='\u06FF' for c in nm): nm=_acc_english_name(nm,h['url'],a['sku'])
+        products.append({'name':nm,'price':h['price'],'availability':h['availability'],
                          'url':h['url'],'sku':a['sku']})
         log.info(f'[Our Site] accessory {a["sku"]}: {h["name"][:60]} | {h["price"]} | {h["availability"]}')
     log.info(f'[Our Site] accessories: {len(products)}'); return products
@@ -1083,6 +1117,15 @@ def parse_amazon(pt):
                 avail='Out of Stock' if not price else 'In Stock'
                 if 'currently unavailable' in item_text or 'out of stock' in item_text:
                     avail='Out of Stock'
+                if not price:
+                    # No buy box ("No featured offers available SAR 7,259.03 (2 new offers)"): other sellers only.
+                    # Keep their lowest price for the sheet, but the item stays Out of Stock, so it never
+                    # counts as the cheapest in-stock offer or triggers an alert.
+                    mo=re.search(r'no featured offers available\s*(?:sar|ر\.?س\.?)\s*([\d,]+(?:\.\d+)?)',re.sub(r'\s+',' ',item.get_text(' ',strip=True)).lower())
+                    if mo:
+                        try: price=float(mo.group(1).replace(',',''))
+                        except: price=None
+                    avail='Out of Stock'
                 le=item.select_one('h2 a'); href=le.get('href','') if le else ''
                 if '/dp/' in href:
                     asin=href.split('/dp/')[1].split('/')[0]
@@ -1098,12 +1141,7 @@ def parse_amazon(pt):
                     if page==1 and nf<3: log.info(f'[Amazon SA] REJECTED: {name[:80]}')
                     continue
                 if not name.lower().startswith('sony'): name='Sony '+name
-                rec={'name':name,'price':price,'availability':avail,'url':link}
-                if DRY_RUN:
-                    # debug only: every price shown on the card and the card text, to check which price we read
-                    rec['_dbg_prices']=[e.get_text(' ',strip=True) for e in item.select('.a-price')][:6]
-                    rec['_dbg_text']=re.sub(r'\s+',' ',item.get_text(' ',strip=True))[:700]
-                products.append(rec); nf+=1
+                products.append({'name':name,'price':price,'availability':avail,'url':link}); nf+=1
             except Exception as e: log.debug(f'[Amazon SA] {e}')
         nxt=soup.select_one('.s-pagination-next:not(.s-pagination-disabled)')
         if not nxt: break
@@ -1798,9 +1836,25 @@ def clean_url(u):
     keep=[kv for kv in q.split('&') if kv and not _URL_JUNK_RE.match(kv.split('=')[0])]
     return base+('?'+'&'.join(keep) if keep else '')
 
+def dedupe_our(our,pt):
+    """AMT sometimes has two pages for one item (an old page and a new one). Keep one row per item:
+    same SKU and same product by name. The kept page is the one in stock with a price, else the first."""
+    sc=scorer_for(pt); kept=[]
+    for o in our:
+        sku=(o.get('sku') or '').upper()
+        twin=next((k for k in kept if sku and (k.get('sku') or '').upper()==sku and sc(k['name'],o['name'])>=80),None)
+        if not twin: kept.append(o); continue
+        def rank(x): return (x.get('availability')=='In Stock', bool(x.get('price')))
+        keep,drop=(o,twin) if rank(o)>rank(twin) else (twin,o)
+        kept[kept.index(twin)]=keep
+        log.info(f'[Our Site] duplicate page for {sku}: kept {keep["url"]} ({keep.get("price")}, {keep.get("availability")}), '
+                 f'left out {drop["url"]} ({drop.get("price")}, {drop.get("availability")})')
+    return kept
+
 def build_rows(our,comp_data,pt):
     rows=[]; ts=datetime.now().strftime('%Y-%m-%d %H:%M')
     sc=scorer_for(pt)
+    our=dedupe_our(our,pt)
     cleaned={}
     for src,lst in comp_data.items():
         seen=set(); out=[]
