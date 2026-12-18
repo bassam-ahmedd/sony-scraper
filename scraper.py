@@ -145,6 +145,20 @@ def extract_our_sku(url):
     if not m: return ''
     slug = m.group(1)
 
+    # Item numbers from Amit's list for AMT pages whose slug has no code or a misleading one
+    _SLUG_SKU_OVERRIDE = {
+        'sony-zv-e10-ii-digital-mirrorless-camera-16-50mm-lens-black': 'ZV-E10M2K/BQ',
+        'sony-zv-e10-mirrorless-camera-16-50-mm-lens-black': 'ILCZV-E10K',
+        'sony-zv-e10-mirrorless-camera-with-16-50mm-lens-black': 'ILCZV-E10K',
+        'sony-a7-iv-mirrorless-camera-with-28-70mm-f-3-5-5-6-ii-lens': 'ILCE-7M4M/B',
+        'sony-a6700-mirrorless-camera-with-16-50mm-ii-lens': 'ILCE-6700K',
+        'sony-fe-400-800mm-f-6-3-8-g-oss-lens-sony-e': 'SEL400800G',
+        'sony-zv-e1-mirrorless-camera-with-sel28-60mm-lens-black': 'ZV-E1L',
+        'sony-cyber-shot-dsc-rx100-vii-digital-camera': 'DSC-RX100M7',
+    }
+    if slug in _SLUG_SKU_OVERRIDE: return _SLUG_SKU_OVERRIDE[slug]
+    if _re.search(r'zv-e10-(ii|m2)\b', slug): return 'ZV-E10M2'
+
     # Strategy 1: regex patterns for SKU codes in URL slug
     patterns = [
         r'(ilc[ez][a-z0-9v]*-[a-z0-9]+)',   # ILCE-7M4, ILCZV-E10K
@@ -481,6 +495,18 @@ def opencart_parse(html, base_url, label, validator):
         except Exception as e: log.debug(f'[{label}] {e}')
     return results
 
+_INSTALMENT_RE=re.compile(r'tabby|tamara|mispay|madfu|emkan|baseeta|instal+ment|split in|payments? of|/\s*month|per month|قسط|أقساط|اقساط|تقسيط|دفعات|شهري|شهريا')
+def _is_instalment(el):
+    """True when a price element is a buy-now-pay-later widget (e.g. Tabby/Tamara "4 payments of ...").
+    Those show a quarter of the real price, so they must never be read as the product price."""
+    node=el
+    for _ in range(4):
+        if node is None or not hasattr(node,'get'): break
+        cls=' '.join(node.get('class') or [])+' '+(node.get('id') or '')+' '+(node.name or '')
+        if _INSTALMENT_RE.search(cls.lower()): return True
+        node=node.parent
+    return bool(_INSTALMENT_RE.search(el.get_text(' ',strip=True).lower()))
+
 def salla_parse(html, base_url, label, validator):
     soup=BeautifulSoup(html,'lxml')
     items=soup.select('custom-salla-product-card,s-product-card-entry,[class~="s-product-card-entry"],[data-product-id]')
@@ -509,10 +535,11 @@ def salla_parse(html, base_url, label, validator):
             name=fix_arabic(name,link,validator)
             if logged<3: log.info(f'[{label}] candidate: {name[:80]}'); logged+=1
             if not validator(name): continue
-            pe=item.select_one('.s-product-card-sale-price h4,.s-product-card-sale-price span')
-            price=pparse(tr_east(pe.get_text(strip=True))) if pe else None
+            pe=item.select_one('.s-product-card-sale-price h4,.s-product-card-sale-price span,.s-product-card-price')
+            price=pparse(tr_east(pe.get_text(strip=True))) if pe and not _is_instalment(pe) else None
             if not price:
                 for el in item.select('h4,[class*="price"]'):
+                    if _is_instalment(el): continue
                     p=pparse(tr_east(el.get_text(strip=True)))
                     if p and p>100: price=p; break
             avail=detect_avail(item)
@@ -634,6 +661,13 @@ def _amit_hit(target,name,url):
     t=_amit_text(name,url)
     return all(any(w in t for w in grp) for grp in target['must'])
 
+def tidy_name(n):
+    """'SonyNP-FZ100Rechargeable Battery' -> 'Sony NP-FZ100 Rechargeable Battery' (AMT glues brand, code and title)."""
+    if not n: return n
+    n=re.sub(r'^Sony(?=[A-Z0-9])','Sony ',n)
+    n=re.sub(r'\b([A-Z0-9-]*\d[A-Z0-9-]*)(?=[A-Z][a-z]{2,})',r'\1 ',n)   # model code (has a digit) glued to the next word
+    return re.sub(r'\s+',' ',n).strip()
+
 def _amt_items(html):
     """Parse product tiles from an AMT (Magento) listing or search page."""
     out=[]
@@ -643,7 +677,7 @@ def _amt_items(html):
     for item in items:
         ne=item.select_one('.product-item-name a,.product-item-link')
         if not ne: continue
-        name=ne.get_text(strip=True); link=ne.get('href') or ''
+        name=tidy_name(ne.get_text(' ',strip=True)); link=ne.get('href') or ''
         if not name or link in seen: continue
         seen.add(link)
         low=str(item).lower()
@@ -672,7 +706,7 @@ def _amt_product_page(html,url):
             if m and m.get('content'): return m['content'].strip()
         return None
     h1=soup.select_one('h1.page-title, h1 .base, h1')
-    name=(h1.get_text(strip=True) if h1 else None) or meta('og:title')
+    name=tidy_name((h1.get_text(' ',strip=True) if h1 else None) or meta('og:title'))
     price=pparse(meta('product:price:amount','price') or '')
     if not price:
         pe=soup.select_one('.product-info-main [data-price-type="finalPrice"] .price, .product-info-main .price')
@@ -797,6 +831,18 @@ def validator_for(pt):
 def scorer_for(pt):
     return {'lenses':lens_score,'cameras':cam_score,'accessories':acc_score}[pt]
 
+def _acc_english_name(name,url,sku):
+    """English name for an accessory AMT shows in Arabic, from its page link, with the model code written properly."""
+    nm=fix_arabic(name,url,is_accessory)
+    if nm==name: return name
+    code_sp=re.escape(sku.replace('-',' ')).replace(r'\ ',r'[\s-]?')
+    nm,n=re.subn(code_sp,sku,nm,flags=re.I)
+    nm=re.sub(r'(?i)\bcfexpress\b','CFexpress',nm); nm=re.sub(r'(?i)\b(\d+)gb\b',r'\1GB',nm)
+    nm=re.sub(r'\b4 0\b','4.0',nm); nm=re.sub(r'\bType a\b','Type A',nm); nm=re.sub(r'\bTough\b','TOUGH',nm)
+    nm=re.sub(r'(?i)\bdc\b','DC',nm); nm=re.sub(r'\s+\d+m\d\s*$','',nm)
+    if not n and sku.upper() not in nm.upper(): nm=f'{nm} ({sku})'
+    return nm
+
 def parse_our_accessories():
     """AMT site: search each Amit accessory by its model code."""
     products=[]; seen=set()
@@ -816,7 +862,10 @@ def parse_our_accessories():
         h=hits[0]
         if h['url'] in seen: continue
         seen.add(h['url'])
-        products.append({'name':h['name'],'price':h['price'],'availability':h['availability'],
+        # AMT shows some accessories with an Arabic name; use the English name from the page link instead
+        nm=tidy_name(h['name'])
+        if any('\u0600'<=c<='\u06FF' for c in nm): nm=_acc_english_name(nm,h['url'],a['sku'])
+        products.append({'name':nm,'price':h['price'],'availability':h['availability'],
                          'url':h['url'],'sku':a['sku']})
         log.info(f'[Our Site] accessory {a["sku"]}: {h["name"][:60]} | {h["price"]} | {h["availability"]}')
     log.info(f'[Our Site] accessories: {len(products)}'); return products
@@ -1069,6 +1118,15 @@ def parse_amazon(pt):
                     except: pass
                 avail='Out of Stock' if not price else 'In Stock'
                 if 'currently unavailable' in item_text or 'out of stock' in item_text:
+                    avail='Out of Stock'
+                if not price:
+                    # No buy box ("No featured offers available SAR 7,259.03 (2 new offers)"): other sellers only.
+                    # Keep their lowest price for the sheet, but the item stays Out of Stock, so it never
+                    # counts as the cheapest in-stock offer or triggers an alert.
+                    mo=re.search(r'no featured offers available\s*(?:sar|ر\.?س\.?)\s*([\d,]+(?:\.\d+)?)',re.sub(r'\s+',' ',item.get_text(' ',strip=True)).lower())
+                    if mo:
+                        try: price=float(mo.group(1).replace(',',''))
+                        except: price=None
                     avail='Out of Stock'
                 le=item.select_one('h2 a'); href=le.get('href','') if le else ''
                 if '/dp/' in href:
@@ -1399,17 +1457,70 @@ def parse_camerabox(pt):
 
 # ── Matching ──────────────────────────────────────────────────────────────────
 def focal(n):
-    m=re.search(r'(\d+)(?:-(\d+))?\s*mm',n,re.I)
-    return (int(m.group(1)),int(m.group(2)) if m.group(2) else int(m.group(1))) if m else None
+    # "100-400mm", and the slug form "100 400mm" (first number smaller than the second)
+    m=re.search(r'(\d+)\s*-\s*(\d+)\s*mm',n,re.I)
+    if m: return (int(m.group(1)),int(m.group(2)))
+    m=re.search(r'(?<![\d.])(\d{1,3})\s+(\d{2,4})\s*mm',n,re.I)
+    if m and int(m.group(1))<int(m.group(2)): return (int(m.group(1)),int(m.group(2)))
+    m=re.search(r'(\d+)\s*mm',n,re.I)
+    return (int(m.group(1)),int(m.group(1))) if m else None
 
+_SKU_RE=re.compile(r'\bsel[a-z]?\d[a-z0-9]*\b|\bselp\d[a-z0-9]*\b|\bselc\d[a-z0-9]*\b')
 def aperture(n):
-    m=re.search(r'f/?(\d+\.?\d*)',n,re.I)
-    return float(m.group(1)) if m else None
+    """Widest aperture as a float, e.g. 'f/2.8' 2.8, 'F4 5' (slug for F4.5) 4.5, 'f_1_8' 1.8.
+    Sony model codes (SEL85F14GM) are skipped so their digits aren't read as f/14."""
+    n=_SKU_RE.sub(' ',n.lower())
+    m=re.search(r'(?<![a-z])f[\s/_]*(\d{1,2})(?:[.,_](\d))?(?:\s+(\d)(?=\s|$))?',n)
+    if not m:
+        m=re.search(r'(?<![a-z])t\s*(\d)(?:[.,_](\d))?',n)   # cinema T-stop
+        if not m: return None
+        return float(m.group(1)+'.'+(m.group(2) or '0'))
+    whole=m.group(1); dec=m.group(2) or m.group(3)
+    if not dec and len(whole)==2 and whole[0] in '1234' and whole not in ('11','16','22'):
+        whole,dec=whole[0],whole[1]          # 'f28' written without a dot = f/2.8
+    return float(whole+'.'+(dec or '0'))
+
+_OTHER_BRAND_RE=re.compile(r'\b(canon|nikon|nikkor|fujifilm|fuji|fujinon|samyang|rokinon|sigma|tamron|viltrox|tokina|'
+    r'7artisans|ttartisan|laowa|meike|yongnuo|irix|voigtlander|batis|loxia|sirui|panasonic|lumix|olympus|leica|'
+    r'hasselblad|pentax|zhongyi|mitakon|kamlan|brightin|pergear|venus optics|dzofilm|dulens)\b|'
+    r'كانون|نيكون|سيجما|تامرون|فوجي|ساميانج')
+_OTHER_MOUNT_RE=re.compile(r'\b(ef|ef-s|ef-m|rf|rf-s|x[\s-]?mount|z[\s-]?mount|l[\s-]?mount|m43|mft|micro four thirds)\b|'
+    r'for (fuji|fujifilm|canon|nikon)|nikon z|fujifilm x\b')
+_LENS_GEN_RE=re.compile(r'\b(ii|iii|mark\s*(ii|2)|mk\s*(ii|2)|mkii|gm\s*2|gm2|g2|ver\.?\s*2|version\s*2)\b')
+_CINE_RE=re.compile(r'\bfe\s*c\b|\bcinema\b|\bcine\b|(?<![a-z0-9])t\s*\d(?:[.,]\d)?(?![a-z0-9])')
+_ZEISS_RE=re.compile(r'\b(za|zeiss|vario-tessar|sonnar|planar|distagon)\b')
+_GM_RE=re.compile(r'\bgm\d?\b|g master|جي ماستر')
+_G_RE=re.compile(r'\bg\b')
+
+def _brand_conflict(na,nb):
+    """Our list is Sony lenses: a lens of another brand, or one made for another mount, is never the same item."""
+    for x,y in ((na,nb),(nb,na)):
+        if not _OTHER_BRAND_RE.search(x) and not _OTHER_MOUNT_RE.search(x):
+            if _OTHER_BRAND_RE.search(y) or _OTHER_MOUNT_RE.search(y): return True
+    return False
 
 def lens_score(a,b):
     na,nb=norm(a),norm(b); fa,fb=focal(na),focal(nb)
     if not fa or not fb or fa!=fb: return 0
-    sc=80; aa,ab=aperture(na),aperture(nb)
+    if _brand_conflict(na,nb): return 0
+    # Same Sony model code on both sides = same lens; two different codes = different lenses
+    ca={c.split('/')[0] for c in _SKU_RE.findall(na.replace('-',''))}
+    cb={c.split('/')[0] for c in _SKU_RE.findall(nb.replace('-',''))}
+    if ca and cb: return 200 if ca&cb else 0
+    aa,ab=aperture(na),aperture(nb)
+    if aa and ab and abs(aa-ab)>=0.05:
+        # one side may lack the decimal (f/4 vs f/4.5 from a slug); only whole-number clashes are certain
+        if int(aa)!=int(ab) or (aa!=int(aa) and ab!=int(ab)): return 0
+    if bool(_LENS_GEN_RE.search(na))!=bool(_LENS_GEN_RE.search(nb)): return 0   # GM vs GM II, OSS vs OSS II
+    if bool(_CINE_RE.search(na))!=bool(_CINE_RE.search(nb)): return 0         # FE C 16-35 T3.1 vs stills 16-35
+    if bool(_ZEISS_RE.search(na))!=bool(_ZEISS_RE.search(nb)): return 0       # Zeiss ZA vs G/GM of the same focal
+    ga,gb=bool(_GM_RE.search(na)),bool(_GM_RE.search(nb))
+    if (ga and not gb and _G_RE.search(nb)) or (gb and not ga and _G_RE.search(na)): return 0  # G vs GM
+    if ('macro' in na and 'stf' in nb) or ('stf' in na and 'macro' in nb): return 0
+    if fa==(100,100):   # FE 100mm F2.8 STF GM vs FE 100mm F2.8 Macro GM: the name has to say which
+        ta={k for k in ('stf','macro') if k in na}; tb={k for k in ('stf','macro') if k in nb}
+        if ta!=tb: return 0
+    sc=80
     if aa and ab and abs(aa-ab)<0.1: sc+=30
     for mt in ['fe ','e-mount','e mount','a-mount']:
         if mt in na and mt in nb: sc+=25; break
@@ -1447,14 +1558,7 @@ def models_match(ma,mb):
     for x in mb:
         eq=ilce_to_model(x)
         if eq and eq in ma: return True
-    # FX3A is a firmware variant of FX3 — treat as same model
-    _FX_COMPAT={'fx3a':'fx3','fx3':'fx3a'}
-    for x in ma:
-        y=_FX_COMPAT.get(x)
-        if y and y in mb: return True
-    for x in mb:
-        y=_FX_COMPAT.get(x)
-        if y and y in ma: return True
+    # FX3 (ILME-FX3) and FX3A (ILME-FX3A) are two different items with their own SKUs: no cross-match
     return False
 
 def cam_score(a,b):
@@ -1592,6 +1696,13 @@ def cam_score(a,b):
         if re.search(r'16-50.*oss\s+2\b|16-50.*oss\s*ii\b|16-50.*oss\s*mark\s*2\b|pz\s*16-50.*ii\b|e pz 16-50.*ii\b|16-50mm\s+f[/\d\.\s-]+ii\b',n_oss):
             n_oss=re.sub(r'16-50\s*mm','16-50mm_gen2',n_oss)
         # No else — plain OSS or no-OSS stays untagged so it can match either gen
+        # 28-70: "f/3.5-5.6 II" / "OSS II" is the new kit lens; an explicit "OSS" with no II is the older one
+        if '_gen' not in n_oss:
+            m70=re.search(r'28[-\s]70\s*mm([^,()|]{0,30})',n_oss)
+            if m70:
+                tail=m70.group(1)
+                if re.search(r'\b(ii|2|mark\s*2|mk\s*2)\b',tail): n_oss=re.sub(r'28[-\s]70\s*mm','28-70mm_gen2',n_oss,count=1)
+                elif re.search(r'\boss\b',tail): n_oss=re.sub(r'28[-\s]70\s*mm','28-70mm_gen1',n_oss,count=1)
         n=n_oss
         # Match focal range: 16-50mm or 16 50mm (slug-derived)
         m=re.search(r'(\d{2,3}[-\s]\d{2,3}\s*mm(?:_gen\d)?)',n)
@@ -1659,7 +1770,18 @@ def cam_score(a,b):
         for c,al in _EC.items():
             if any(a in n for a in al): s.add(c)
         return s
-    ae,be=_extras(na),_extras(nb)
+    def _bundle(n):
+        s=set()
+        n=re.sub(r'(full[-\s]?frame\s*|super\s*)35\s*mm|35\s*mm\s*(full[-\s]?frame|sensor|format)',' ',n)  # sensor size, not a lens
+        if re.search(r'\bbundle\b|باندل',n): s.add('bundle')
+        if re.search(r'memory card|\bsd card|\bsdxc\b|\d+\s*gb\b',n): s.add('memory_card')
+        # a second lens: "lenses", another lens brand, or two different focal lengths in one name
+        if re.search(r'\blenses\b|\btwo lens|\bdual lens|\b2 lens',n) or _OTHER_BRAND_RE.search(n): s.add('second_lens')
+        else:
+            fl={re.sub(r'\s','',x) for x in re.findall(r'\d{2,3}(?:\s*-\s*\d{2,3})?\s*mm',n)}
+            if len(fl)>=2: s.add('second_lens')
+        return s
+    ae,be=_extras(na)|_bundle(na),_extras(nb)|_bundle(nb)
     if ae!=be: return 0
 
     # HARD RULE: a1 vs a1 II — use gen tokens from extract_models (P1.M)
@@ -1705,9 +1827,47 @@ def find_match(our,comps,pt):
     return bm if bs>=80 else None
 
 # ── Build rows ────────────────────────────────────────────────────────────────
+MIN_PRICE_RATIO=0.5
+# Items where Bassam asked to keep the cheaper competitor offer even under half our price (Dec 18 2026).
+NO_PRICE_FLOOR_SKUS={'SEL40F25G'}
+_REFURB_RE=re.compile(r'\b(refurbished|refurb|renewed|pre-owned|preowned|open[\s-]?box|second[\s-]?hand)\b|\(used\)|\bused\s*-|مستعمل|مجدد')
+
+_URL_JUNK_RE=re.compile(r'^(page|search|_search_\w+|_svs|utm_\w+|srsltid|ref|ref_|qid|sr|keywords)$',re.I)
+def clean_url(u):
+    """Drop search, paging and tracking parameters from a product link; the product page doesn't need them."""
+    if not u or '?' not in u: return u
+    base,_,q=u.partition('?'); q=q.split('#')[0]
+    keep=[kv for kv in q.split('&') if kv and not _URL_JUNK_RE.match(kv.split('=')[0])]
+    return base+('?'+'&'.join(keep) if keep else '')
+
+def dedupe_our(our,pt):
+    """AMT sometimes has two pages for one item (an old page and a new one). Keep one row per item:
+    same SKU and same product by name. The kept page is the one in stock with a price, else the first."""
+    sc=scorer_for(pt); kept=[]
+    for o in our:
+        sku=(o.get('sku') or '').upper()
+        twin=next((k for k in kept if sku and (k.get('sku') or '').upper()==sku and sc(k['name'],o['name'])>=80),None)
+        if not twin: kept.append(o); continue
+        def rank(x): return (x.get('availability')=='In Stock', bool(x.get('price')))
+        keep,drop=(o,twin) if rank(o)>rank(twin) else (twin,o)
+        kept[kept.index(twin)]=keep
+        log.info(f'[Our Site] duplicate page for {sku}: kept {keep["url"]} ({keep.get("price")}, {keep.get("availability")}), '
+                 f'left out {drop["url"]} ({drop.get("price")}, {drop.get("availability")})')
+    return kept
+
 def build_rows(our,comp_data,pt):
     rows=[]; ts=datetime.now().strftime('%Y-%m-%d %H:%M')
     sc=scorer_for(pt)
+    our=dedupe_our(our,pt)
+    cleaned={}
+    for src,lst in comp_data.items():
+        seen=set(); out=[]
+        for cp in lst or []:
+            cu=clean_url(cp.get('url'))
+            if cu in seen: continue
+            seen.add(cu); out.append(dict(cp,url=cu))
+        cleaned[src]=out
+    comp_data=cleaned
 
     # Pre-compute greedy assignments: for each source, map our_url → best comp product
     assignments={src:{} for src in COMPETITORS}  # src → {our_url: comp_product}
@@ -1720,7 +1880,16 @@ def build_rows(our,comp_data,pt):
         for o in our:
             for cp in comps:
                 s=sc(o['name'],cp['name'])
-                if s>=80: pairs.append((s,o['url'],cp['url'],o,cp))
+                if s<80: continue
+                if _REFURB_RE.search(norm(cp['name'])): continue   # renewed/refurbished/used is not the new item we sell
+                # A real listing of the same Sony item never sells for under half our price:
+                # that is a different item, a used/part listing or a misread (instalment) price.
+                # Accessories match on the exact model code (ECM-W2BT, NP-FZ100...), so a cheap offer there is
+                # a real offer and is kept; the floor guards the name-matched cameras and lenses only.
+                if pt!='accessories' and (o.get('sku') or '').upper() not in NO_PRICE_FLOOR_SKUS and o.get('price') and cp.get('price') and cp['price']<MIN_PRICE_RATIO*o['price']:
+                    log.info(f'[match] {src}: rejected {cp["name"][:50]} ({cp["price"]}) for {o["name"][:40]} ({o["price"]}): price too low')
+                    continue
+                pairs.append((s,o['url'],cp['url'],o,cp))
         pairs.sort(key=lambda x:-x[0])
         assigned_our=set(); assigned_comp=set()
         for s,our_url,comp_url,o,cp in pairs:
@@ -1990,6 +2159,7 @@ def main():
             cd[label]=safe(key,label,pt)
         rows=build_rows(our,cd,pt)
         if DRY_RUN:
+            dry_run_dump(f'{pt}_inputs.json',{'our':our,'competitors':cd})
             dry_run_dump(f'{pt}_rows.json',rows)
             # the exact values the sheet tab would get (header rows + data), URLs left plain
             dry_run_dump(f'{pt}_sheet_values.json',[GH,CH]+[[c[12:].split('","')[0] if isinstance(c,str) and c.startswith('=HYPERLINK("') else c for c in row2list(r)] for r in rows])
