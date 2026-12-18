@@ -1,9 +1,9 @@
 name: Sony Price Comparison Scraper
 
 on:
-  schedule:
-    - cron: '0 6 * * *'  # Runs daily at 10:00 AM Dubai time (UTC+4)
-  workflow_dispatch:      # Allow manual trigger from GitHub Actions UI
+  # No timer here: n8n starts this run every Tuesday at 03:00 Cairo and sends the AMT email
+  # as soon as it finishes (workflow "Sony Price Monitor — One Email").
+  workflow_dispatch:      # n8n (weekly) or a manual trigger from the GitHub Actions UI
     inputs:
       dry_run:
         description: 'Dry run: do NOT write the Google Sheet, save results as an artifact'
