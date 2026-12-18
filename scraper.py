@@ -1759,6 +1759,9 @@ def cam_score(a,b):
         fa,ga=_split_kit(a_kit_lens); fb,gb=_split_kit(b_kit_lens)
         if fa!=fb: return 0                      # different focal range
         if ga and gb and ga!=gb: return 0        # both tagged, conflicting gen
+        # 28-70 II kit (Bassam, Dec 18 2026): a body sold with both kit lenses (a7 IV) only matches an offer that
+        # names the II lens; an untagged "with 28-70mm" kit is the older lens. The a7 V only ships with the II.
+        if fa=='28-70mm' and (ga=='2')!=(gb=='2') and not re.search(r'\ba7\s*v\b|\ba7v\b|7m5|alpha 7 v\b',na+' '+nb): return 0
 
     # HARD RULE: bundle extras — canonicalized to concepts (BUG-T)
     _EC={'xlr_handle':['xlr handle unit','xlr handle','handle unit','xlr-h1','xlr h1','xlr kit'],
