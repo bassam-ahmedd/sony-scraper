@@ -1477,6 +1477,9 @@ def lens_score(a,b):
     ga,gb=bool(_GM_RE.search(na)),bool(_GM_RE.search(nb))
     if (ga and not gb and _G_RE.search(nb)) or (gb and not ga and _G_RE.search(na)): return 0  # G vs GM
     if ('macro' in na and 'stf' in nb) or ('stf' in na and 'macro' in nb): return 0
+    if fa==(100,100):   # FE 100mm F2.8 STF GM vs FE 100mm F2.8 Macro GM: the name has to say which
+        ta={k for k in ('stf','macro') if k in na}; tb={k for k in ('stf','macro') if k in nb}
+        if ta!=tb: return 0
     sc=80
     if aa and ab and abs(aa-ab)<0.1: sc+=30
     for mt in ['fe ','e-mount','e mount','a-mount']:
@@ -1515,14 +1518,7 @@ def models_match(ma,mb):
     for x in mb:
         eq=ilce_to_model(x)
         if eq and eq in ma: return True
-    # FX3A is a firmware variant of FX3 — treat as same model
-    _FX_COMPAT={'fx3a':'fx3','fx3':'fx3a'}
-    for x in ma:
-        y=_FX_COMPAT.get(x)
-        if y and y in mb: return True
-    for x in mb:
-        y=_FX_COMPAT.get(x)
-        if y and y in ma: return True
+    # FX3 (ILME-FX3) and FX3A (ILME-FX3A) are two different items with their own SKUs: no cross-match
     return False
 
 def cam_score(a,b):
@@ -1660,6 +1656,13 @@ def cam_score(a,b):
         if re.search(r'16-50.*oss\s+2\b|16-50.*oss\s*ii\b|16-50.*oss\s*mark\s*2\b|pz\s*16-50.*ii\b|e pz 16-50.*ii\b|16-50mm\s+f[/\d\.\s-]+ii\b',n_oss):
             n_oss=re.sub(r'16-50\s*mm','16-50mm_gen2',n_oss)
         # No else — plain OSS or no-OSS stays untagged so it can match either gen
+        # 28-70: "f/3.5-5.6 II" / "OSS II" is the new kit lens; an explicit "OSS" with no II is the older one
+        if '_gen' not in n_oss:
+            m70=re.search(r'28[-\s]70\s*mm([^,()|]{0,30})',n_oss)
+            if m70:
+                tail=m70.group(1)
+                if re.search(r'\b(ii|2|mark\s*2|mk\s*2)\b',tail): n_oss=re.sub(r'28[-\s]70\s*mm','28-70mm_gen2',n_oss,count=1)
+                elif re.search(r'\boss\b',tail): n_oss=re.sub(r'28[-\s]70\s*mm','28-70mm_gen1',n_oss,count=1)
         n=n_oss
         # Match focal range: 16-50mm or 16 50mm (slug-derived)
         m=re.search(r'(\d{2,3}[-\s]\d{2,3}\s*mm(?:_gen\d)?)',n)
@@ -1727,7 +1730,18 @@ def cam_score(a,b):
         for c,al in _EC.items():
             if any(a in n for a in al): s.add(c)
         return s
-    ae,be=_extras(na),_extras(nb)
+    def _bundle(n):
+        s=set()
+        n=re.sub(r'(full[-\s]?frame\s*|super\s*)35\s*mm|35\s*mm\s*(full[-\s]?frame|sensor|format)',' ',n)  # sensor size, not a lens
+        if re.search(r'\bbundle\b|باندل',n): s.add('bundle')
+        if re.search(r'memory card|\bsd card|\bsdxc\b|\d+\s*gb\b',n): s.add('memory_card')
+        # a second lens: "lenses", another lens brand, or two different focal lengths in one name
+        if re.search(r'\blenses\b|\btwo lens|\bdual lens|\b2 lens',n) or _OTHER_BRAND_RE.search(n): s.add('second_lens')
+        else:
+            fl={re.sub(r'\s','',x) for x in re.findall(r'\d{2,3}(?:\s*-\s*\d{2,3})?\s*mm',n)}
+            if len(fl)>=2: s.add('second_lens')
+        return s
+    ae,be=_extras(na)|_bundle(na),_extras(nb)|_bundle(nb)
     if ae!=be: return 0
 
     # HARD RULE: a1 vs a1 II — use gen tokens from extract_models (P1.M)
@@ -1776,9 +1790,26 @@ def find_match(our,comps,pt):
 MIN_PRICE_RATIO=0.5
 _REFURB_RE=re.compile(r'\b(refurbished|refurb|renewed|pre-owned|preowned|open[\s-]?box|second[\s-]?hand)\b|\(used\)|\bused\s*-|مستعمل|مجدد')
 
+_URL_JUNK_RE=re.compile(r'^(page|search|_search_\w+|_svs|utm_\w+|srsltid|ref|ref_|qid|sr|keywords)$',re.I)
+def clean_url(u):
+    """Drop search, paging and tracking parameters from a product link; the product page doesn't need them."""
+    if not u or '?' not in u: return u
+    base,_,q=u.partition('?'); q=q.split('#')[0]
+    keep=[kv for kv in q.split('&') if kv and not _URL_JUNK_RE.match(kv.split('=')[0])]
+    return base+('?'+'&'.join(keep) if keep else '')
+
 def build_rows(our,comp_data,pt):
     rows=[]; ts=datetime.now().strftime('%Y-%m-%d %H:%M')
     sc=scorer_for(pt)
+    cleaned={}
+    for src,lst in comp_data.items():
+        seen=set(); out=[]
+        for cp in lst or []:
+            cu=clean_url(cp.get('url'))
+            if cu in seen: continue
+            seen.add(cu); out.append(dict(cp,url=cu))
+        cleaned[src]=out
+    comp_data=cleaned
 
     # Pre-compute greedy assignments: for each source, map our_url → best comp product
     assignments={src:{} for src in COMPETITORS}  # src → {our_url: comp_product}
