@@ -14,6 +14,11 @@ on:
         type: choice
         options: [full, amit_only, accessories, lenses, cameras]
         default: full
+      resumeUrl:
+        description: 'Filled in by n8n (GitHub node, Dispatch and Wait). n8n continues when this run calls it back.'
+        type: string
+        required: false
+        default: ''
 
 jobs:
   scrape:
@@ -51,3 +56,16 @@ jobs:
           name: dry-run-results
           path: dry_run/
           if-no-files-found: warn
+
+      # n8n starts this run every Tuesday and waits. When the run ends (success, failure or cancel),
+      # tell n8n so it sends the email right away, or alerts Bassam instead of sending stale prices.
+      - name: Tell n8n the run finished
+        if: ${{ always() && inputs.resumeUrl != '' }}
+        env:
+          RESUME_URL: ${{ inputs.resumeUrl }}
+          RUN_STATUS: ${{ job.status }}
+          RUN_ID: ${{ github.run_id }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: |
+          body=$(printf '{"status":"%s","run_id":"%s","dry_run":%s}' "$RUN_STATUS" "$RUN_ID" "$DRY_RUN")
+          curl -sS --fail --retry 4 --retry-delay 15 -X POST -H 'Content-Type: application/json' -d "$body" "$RESUME_URL" -o /dev/null
